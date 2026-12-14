@@ -5,6 +5,21 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-14
+
+A section that errors no longer wipes routine pages or drops routines from the snapshot. Patch release, no config changes.
+
+### Fixed
+- `dea snapshot`: when a source's `routines` section errored (e.g. `canceling statement due to statement timeout`) the
+  result had no routines, so every `platform/<source>/routines/*.md` page was deleted and the snapshot JSON lost the
+  procs (`dea diff`, `dea impact`, `dea find` and the scanner's routine resolution saw them as gone). Now the last good
+  snapshot's routines are carried forward into the new result, marked `meta.carried_from: {routines: <snapshot id>}`
+  (the id of the snapshot that actually collected them, also across repeated failures). The error line stays, so the
+  status is still `partial`; the source page gets a `## Carried forward` section and each routine page a
+  `carried_from:` frontmatter line. Runtime sections (locks, long queries) are never carried.
+- Routine pages are pruned only when the routines section is a real list (an empty list removes them) or routines are
+  switched off for the source; a missing section (errored, no earlier snapshot to carry from) keeps every page.
+
 ## [0.3.3] - 2026-11-21
 
 Struck-through due items, DMS lineage from Terraform-managed tasks, README status. Patch release, no config changes.

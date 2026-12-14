@@ -12,10 +12,14 @@ from typing import Any, Callable
 from de_agent.collectors import get_collector
 from de_agent.config import Config
 from de_agent.render import HEADER, render_pages, signals_for
-from de_agent.routines import RoutineStore, referenced_hashes
+from de_agent.routines import RoutineStore, referenced_hashes, routine_settings
 from de_agent.runner import result_status, run_sources
 
 SNAP_RE = re.compile(r"^\d{8}T\d{6}Z$")
+# sections that describe definitions, not the moment: when one errors, the last good copy is carried forward (marked
+# meta.carried_from) instead of vanishing from the snapshot. Runtime sections (locks, long queries) are never carried.
+CARRY_SECTIONS = ("routines",)
+CARRY_META = {"routines": ("routine_view_bodies_skipped", "routines_mv_unavailable", "routines_mv_bodies_missing")}
 
 
 @dataclass
@@ -83,9 +87,41 @@ def _write_index(hub: Path, cfg: Config, snaps: list[str]) -> None:
     _write_atomic(hub / "platform" / "index.md", text)
 
 
-def _write_pages(plat: Path, source: str, pages: dict[str, str]) -> None:
+def _errored_sections(result: dict[str, Any]) -> set[str]:
+    """Section names an error line is about: `routines: ...`, `cluster.aws: ...`, a pack's `sec[item]: ...`."""
+    out: set[str] = set()
+    for e in result.get("errors") or []:
+        head = str(e).split(":", 1)[0].strip()
+        out.add(re.split(r"[\[.]", head, maxsplit=1)[0])
+    return out
+
+
+def _carry_forward(hub: Path, snaps: list[str], result: dict[str, Any]) -> None:
+    """A CARRY_SECTIONS section that errored this run takes the last good snapshot's copy (in place), marked
+    `data.meta.carried_from[<section>] = <snapshot id it was collected in>`. The error line stays: status is partial."""
+    data = result.get("data") or {}
+    if result_status(result) == "failed":
+        return  # nothing to fix: a failed result is skipped by every reader and keeps the last good page
+    for sec in (s for s in CARRY_SECTIONS if s in _errored_sections(result) and data.get(s) is None):
+        for psid in reversed(snaps):
+            pr = load_result(hub, psid, result["source"])
+            pdata = (pr or {}).get("data") or {}
+            if not pr or result_status(pr) == "failed" or pdata.get(sec) is None:
+                continue
+            pmeta = pdata.get("meta") or {}
+            meta = data.setdefault("meta", {})
+            data[sec] = pdata[sec]
+            meta.setdefault("carried_from", {})[sec] = (pmeta.get("carried_from") or {}).get(sec, psid)
+            for k in CARRY_META.get(sec, ()):
+                if k in pmeta and k not in meta:
+                    meta[k] = pmeta[k]
+            break
+
+
+def _write_pages(plat: Path, source: str, pages: dict[str, str], prune_routines: bool = True) -> None:
     """Write a source's page(s); a split AWS page lives in platform/<source>/, routine pages in platform/<source>/routines/,
-    and leftovers of an earlier layout go."""
+    and leftovers of an earlier layout go. `prune_routines=False` (the routines section is missing, e.g. it errored)
+    keeps every existing routine page: no routine list is not an empty routine list."""
     for rel, text in pages.items():
         (plat / rel).parent.mkdir(parents=True, exist_ok=True)
         _write_atomic(plat / rel, text)
@@ -95,7 +131,7 @@ def _write_pages(plat: Path, source: str, pages: dict[str, str]) -> None:
             if f"{source}/{p.name}" not in pages:
                 p.unlink()
         rdir = sub / "routines"
-        if rdir.is_dir():
+        if prune_routines and rdir.is_dir():
             for p in sorted(rdir.glob("*.md")):
                 if f"{source}/routines/{p.name}" not in pages:
                     p.unlink()
@@ -144,6 +180,8 @@ def take_snapshot(
                          routine_store=RoutineStore(hub))
 
     snaps_before = list_snapshots(hub)
+    for r in results:
+        _carry_forward(hub, snaps_before, r)
     now = now or datetime.now(timezone.utc)
     sid = now.strftime("%Y%m%dT%H%M%SZ")
     while (snapshots_dir(hub) / sid).exists():  # two runs in one second must not collide
@@ -178,8 +216,12 @@ def take_snapshot(
         if status == "failed":
             failed.append(r["source"])  # keep the last good platform page; never overwrite it with an error
         elif do_render:
+            rows = (r.get("data") or {}).get("routines")
+            # prune routine pages only on a real list, or when routines are switched off for the source and did not error
+            prune = isinstance(rows, list) or (
+                not routine_settings(cfg.source(r["source"]).options)["enabled"] and "routines" not in _errored_sections(r))
             _write_pages(plat, r["source"], render_pages(
-                r, prior=prev_results.get(r["source"]), store=routine_store, edges=edges_doc))
+                r, prior=prev_results.get(r["source"]), store=routine_store, edges=edges_doc), prune_routines=prune)
     if do_render:
         _write_index(hub, cfg, list_snapshots(hub))
         try:

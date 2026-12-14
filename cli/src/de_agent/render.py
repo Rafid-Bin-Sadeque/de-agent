@@ -892,4 +892,8 @@ def render(result: dict[str, Any], routine_changes: dict[str, list[str]] | None 
     errors = result.get("errors") or []
     if errors:
         lines += ["## Errors", ""] + [f"- {e}" for e in errors] + [""]
+    carried = (data.get("meta") or {}).get("carried_from") or {}
+    if carried:
+        lines += ["## Carried forward", "", "_These sections failed this run; the last good copy is shown._", ""]
+        lines += [f"- {sec}: from snapshot {sid}" for sec, sid in sorted(carried.items())] + [""]
     return "\n".join(lines).rstrip("\n") + "\n"

@@ -117,6 +117,10 @@ scans:
 `platform/<source>.md` gets a Routines summary (counts per schema and kind, parse coverage, truncated and redacted counts, routines changed
 since the previous snapshot). Each routine has a page `platform/<source>/routines/<schema>.<name>.md` with its header, reads, writes, calls,
 callers (after a `dea scan`) and the redacted body; names are sanitized for file names. `dea find` indexes the pages like any other.
+When the routines query fails (a statement timeout on a busy warehouse, say), the snapshot carries the last good routine
+list forward instead of dropping it: the result keeps the error (status `partial`), `meta.carried_from.routines` names the
+snapshot the rows came from, the source page shows a `## Carried forward` section and each routine page a `carried_from:`
+line. Routine pages are removed only by a real list without them (or `routines: false`), never by a failed run.
 `dea diff` lists added, removed and changed routines and prints a unified diff of a changed body (80 lines at most, then `... N more
 lines`). A renamed routine shows as removed plus added. `dea diff` compares the last two snapshots, not the live warehouse: for "what
 changed in this procedure since the last snapshot?", run `dea snapshot` first, then `dea diff --source <name>`.
